@@ -1,0 +1,48 @@
+name: Atualizar feed das luminárias
+
+# Copia o feed das luminárias KUBOOBJ do site kubolab.com.br para este repositório,
+# de hora em hora. A Meta lê a cópia por este link (a hospedagem do site bloqueia o robô da Meta):
+# https://raw.githubusercontent.com/brainforent/kuboobj-feed/main/feed-meta.csv
+
+on:
+  schedule:
+    - cron: "37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: atualizar-feed
+  cancel-in-progress: false
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar o feed do site
+        run: |
+          curl -fsSL --retry 3 --retry-delay 20 --max-time 120 \
+            "https://kubolab.com.br/wp-content/uploads/kuboobj/feed-meta.csv?t=$(date +%s)" \
+            -o novo.csv
+
+      - name: Conferir se o arquivo está inteiro
+        run: |
+          head -1 novo.csv | grep -q '^id,item_group_id,title' || { echo "Cabeçalho inesperado, mantendo a cópia anterior"; exit 1; }
+          linhas=$(python3 -c "import csv;print(sum(1 for _ in csv.reader(open('novo.csv',encoding='utf-8')))-1)")
+          echo "Produtos no feed: $linhas"
+          [ "$linhas" -ge 1 ] || { echo "Feed sem produtos, mantendo a cópia anterior"; exit 1; }
+          mv novo.csv feed-meta.csv
+
+      - name: Gravar se mudou
+        run: |
+          # Uma vez por dia grava a hora da verificação, para o GitHub não pausar a tarefa por falta de atividade.
+          if [ "$(date -u +%H)" = "09" ]; then date -u +"%Y-%m-%dT%H:%M:%SZ" > ultima-verificacao.txt; fi
+          git config user.name "kuboobj-feed-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add feed-meta.csv ultima-verificacao.txt 2>/dev/null || git add feed-meta.csv
+          if git diff --cached --quiet; then echo "Sem mudanças"; exit 0; fi
+          git commit -m "Atualiza feed das luminárias ($(date -u +%Y-%m-%dT%H:%MZ))"
+          git push
